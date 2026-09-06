@@ -1,0 +1,100 @@
+# ---------------------------------------------------------------------------
+# The daily paper.  Everything the paper prints is described here.
+#
+# To add a source: copy a [[sections]] block, point it at a feed, and write a
+# prompt file for it.  To add a new *kind* of source, write a fetcher in
+# daily.py and register it in FETCHERS.
+# ---------------------------------------------------------------------------
+
+[paper]
+title = "The Daily"
+subtitle = "a personal newspaper"
+outdir = "out"
+logdir = "logs"    # one timestamped log per day
+datadir = "data"   # per-day record of every model verdict, for resuming
+# Wall-clock budget for the whole filtering phase, split evenly across the
+# sections that use it. When a section's share runs out it prints what it has
+# and says so; the rest keep their own share. 0 disables the budget.
+# Cron starts the run at 06:00 and the paper wants to be readable at breakfast.
+deadline_minutes = 40
+# rsync destination for the whole outdir, e.g. "dsa@host:/var/www/daily/"
+# or a local path like "/srv/www/daily/".  Leave empty to skip publishing.
+rsync_dest = "root@dsa.tech:/data/personal-website/daily/"
+
+[weather]
+label = "Dorchester, MA"
+latitude = 42.3016
+longitude = -71.0676
+timezone = "America/New_York"
+
+[openrouter]
+api_key_env = "OPENROUTER_API_KEY"
+model = "deepseek/deepseek-v4-flash-0731"   # default; a section may override it
+batch_size = 1                        # candidates sent per request
+timeout = 45                           # wall-clock seconds per call, enforced
+desc_chars = 900                       # per-candidate description budget
+
+# Anything else OpenRouter accepts, passed straight through to the request.
+# A section can override with an inline `params = { ... }` of its own.
+[openrouter.params]
+# Measured on deepseek-v4-flash-0731: ~500 reasoning tokens per item and 3.3x
+# the wall time, for identical keep/skip decisions on 8 of 8 test stories.
+reasoning = { enabled = false }
+# A verdict on one item is a few hundred tokens. Without a cap a model that
+# falls into a repetition loop generates for as long as the provider lets it —
+# one observed run spent 52 minutes producing 192KB of unparseable JSON.
+max_tokens = 1200
+# 19 providers serve this model at very different speeds, and the slow tail is
+# what the deadlines above keep hitting. Prefer the fast ones.
+provider = { sort = "throughput" }
+
+# ---------------------------------------------------------------------------
+
+[[sections]]
+id = "arxiv"
+title = "arXiv cs.AI"
+kind = "rss"
+url = "https://rss.arxiv.org/rss/cs.AI"
+prompt = "prompts/arxiv.md"
+max_items = 25
+empty_note = "No new papers announced (arXiv does not announce on weekends)."
+
+[[sections]]
+id = "hackernews"
+title = "Hacker News"
+kind = "hackernews"
+prompt = "prompts/hackernews.md"
+min_points = 10
+candidates = 100
+max_items = 25
+empty_note = "Nothing above the fold yesterday."
+
+# A game, not a feed: no fetch, no model, no share of the deadline. The grid
+# is seeded from the edition's date, so rebuilding today's paper reprints
+# today's puzzle rather than shuffling a half-finished game.
+[[sections]]
+id = "squaredle"
+title = "Squaredle"
+kind = "squaredle"
+dictionary = "/usr/share/dict/words"
+size = 4
+min_length = 4     # shortest word that counts
+min_words = 10     # reject a grid with less in it than this
+max_words = 50     # ...or more, so the answer key stays finishable
+min_longest = 6    # and something worth hunting for
+empty_note = "No puzzle today."
+
+# The second game. Same deal as the first: no fetch, no model, seeded from the
+# edition's date so a rebuild reprints the same puzzle.
+[[sections]]
+id = "combinations"
+title = "Combinations"
+kind = "combinations"
+dictionary = "/usr/share/dict/words"
+chunks = 12        # a 3x4 board
+columns = 4
+max_pieces = 4     # longest word, in chunks
+min_words = 18     # reject a board with less in it than this
+max_words = 32     # ...or more, so the board stays finishable
+min_long_words = 3 # and at least this many wanting three chunks or four
+empty_note = "No puzzle today."

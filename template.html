@@ -1,0 +1,1043 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ paper.title }} — {{ date_long }}</title>
+<style>
+  /* ---- palette: monochrome, light and dark ---------------------------- */
+  :root {
+    --paper: #fbfbf9;
+    --ink:   #14140f;
+    --mute:  #5c5c56;
+    --rule:  #c9c9c2;
+    --wash:  #f0f0ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #131312;
+      --ink:   #e6e6e0;
+      --mute:  #9a9a92;
+      --rule:  #3a3a36;
+      --wash:  #1c1c1a;
+    }
+  }
+
+  /* ---- page ----------------------------------------------------------- */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 4rem;
+    max-width: 78rem;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.55 Georgia, "Iowan Old Style", "Times New Roman", serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  a { color: inherit; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* ---- masthead ------------------------------------------------------- */
+  .masthead { border-bottom: 3px double var(--ink); text-align: center; }
+  .masthead h1 {
+    margin: 0;
+    font-size: clamp(2.4rem, 9vw, 4.5rem);
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .masthead .subtitle {
+    margin: 0.1rem 0 0.6rem;
+    color: var(--mute);
+    font-style: italic;
+  }
+  .dateline {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.4rem 1.25rem;
+    padding: 0.5rem 0;
+    border-top: 1px solid var(--rule);
+    font-family: ui-sans-serif, system-ui, "Helvetica Neue", sans-serif;
+    font-size: 0.72rem;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--mute);
+  }
+
+  /* ---- weather strip -------------------------------------------------- */
+  .weather {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 1.75rem;
+    align-items: baseline;
+    padding: 0.7rem 0.9rem;
+    margin-top: 1.1rem;
+    background: var(--wash);
+    border: 1px solid var(--rule);
+  }
+  .weather b { font-weight: 400; font-variant: small-caps; letter-spacing: 0.06em; }
+  .weather .k {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.68rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--mute);
+    margin-right: 0.3rem;
+  }
+
+  /* ---- columns -------------------------------------------------------- */
+  .paper { display: flex; flex-wrap: wrap; gap: 0 2.75rem; }
+  section { flex: 1 1 26rem; min-width: 0; margin-top: 2rem; }
+  section > h2 {
+    margin: 0 0 1rem;
+    padding-top: 0.45rem;
+    border-top: 3px double var(--ink);
+    font-size: 1rem;
+    font-weight: 400;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+  }
+
+  /* ---- articles ------------------------------------------------------- */
+  article { margin-bottom: 1.5rem; }
+  article + article { border-top: 1px solid var(--rule); padding-top: 1.1rem; }
+  article h3 {
+    margin: 0 0 0.3rem;
+    font-size: 1.17rem;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  article p { margin: 0.35rem 0 0; }
+  .meta {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.7rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--mute);
+  }
+  .meta a { text-decoration: underline; text-underline-offset: 2px; }
+  .empty { color: var(--mute); font-style: italic; }
+
+  /* ---- the puzzle ----------------------------------------------------- */
+  .sq {
+    font-family: ui-sans-serif, system-ui, "Helvetica Neue", sans-serif;
+    /* A section that lands alone on a row stretches to the full page. The
+       puzzle should read the same there as it does in a narrow column, so it
+       keeps to one column's width whatever it is given. */
+    max-width: 26rem;
+  }
+  .sq-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--sq), 1fr);
+    /* Wide gutters, and they are load-bearing. A diagonal drag passes close
+       to the two tiles either side of it, and on a tight grid it clips one
+       and picks up its letter; the dead space between tiles is what a hand
+       that wanders has to wander into before it does any damage. Measured by
+       dragging every diagonal answer with a sideways wobble: the original
+       0.35rem gutter tolerated none of it, 0.7rem took 6px, and this takes
+       10px. Don't shrink it without repeating that test. */
+    gap: 1.1rem;
+    width: min(100%, 19rem);
+    margin: 0 0 0.9rem;
+    /* The grid is dragged across, so the browser must not read a drag as a
+       scroll or a text selection. */
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .sq-cell {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--rule);
+    background: var(--wash);
+    font: 700 1.45rem/1 Georgia, "Times New Roman", serif;
+    cursor: pointer;
+  }
+  .sq-cell.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  /* How many unfound words start on this tile; blank once it is exhausted. */
+  .sq-count {
+    position: absolute;
+    right: 0.2rem;
+    bottom: 0.1rem;
+    font: 400 0.62rem/1 ui-sans-serif, system-ui, sans-serif;
+    color: var(--mute);
+  }
+  .sq-cell.on .sq-count { color: var(--paper); }
+
+  .sq-entry {
+    margin: 0;
+    min-height: 1.7rem;
+    font: 700 1.15rem/1.45 Georgia, serif;
+    letter-spacing: 0.22em;
+  }
+  .sq-typed.bad { color: var(--mute); text-decoration: line-through; }
+  .sq-note, .sq-progress {
+    margin: 0;
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--mute);
+  }
+  .sq-note { margin-bottom: 0.8rem; }
+  .sq-bar { height: 3px; background: var(--rule); }
+  .sq-bar i { display: block; height: 100%; width: 0; background: var(--ink); transition: width 0.25s; }
+  .sq-progress { margin: 0.4rem 0 0.9rem; }
+  .sq.done .sq-progress { color: var(--ink); }
+
+  .sq-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.55rem;
+    margin-bottom: 0.35rem;
+  }
+  .sq-group b { flex: none; width: 1.3rem; font-weight: 400; font-size: 0.68rem; color: var(--mute); }
+  .sq-slot {
+    font: 0.8rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0.09em;
+    color: var(--mute);
+  }
+  .sq-slot.got { color: var(--ink); }
+  .sq-slot.hinted { color: var(--ink); opacity: 0.55; }
+
+  .sq-help { margin: 0.9rem 0 0; font-size: 0.78rem; line-height: 1.45; color: var(--mute); }
+  .sq-help button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  /* ---- the chunk game -------------------------------------------------- */
+  .cb { font-family: ui-sans-serif, system-ui, "Helvetica Neue", sans-serif; max-width: 26rem; }
+  .cb-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--cb), 1fr);
+    gap: 0.5rem;
+    margin-bottom: 0.9rem;
+  }
+  .cb-chunk {
+    position: relative;
+    padding: 0.7rem 0.3rem 0.55rem;
+    border: 1px solid var(--rule);
+    background: var(--wash);
+    color: var(--ink);
+    font: 700 0.98rem/1 Georgia, "Times New Roman", serif;
+    letter-spacing: 0.05em;
+    cursor: pointer;
+  }
+  .cb-chunk.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  /* A hinted chunk is one of the ones some unfound word is made of; which
+     order they go in is the part you still have to work out. */
+  .cb-chunk.hinted { border-color: var(--ink); border-style: dashed; }
+  .cb-chunk[disabled] { opacity: 0.32; cursor: default; }
+  .cb-count {
+    position: absolute;
+    top: 0.15rem;
+    right: 0.28rem;
+    font: 400 0.6rem/1 ui-sans-serif, system-ui, sans-serif;
+    color: var(--mute);
+  }
+  .cb-chunk.on .cb-count { color: var(--paper); }
+
+  .cb-entry { margin: 0; min-height: 1.75rem; }
+  .cb-part { font: 700 1.1rem/1.5 Georgia, serif; letter-spacing: 0.07em; }
+  .cb-part + .cb-part::before { content: "·"; margin: 0 0.25rem; color: var(--mute); }
+  .cb-note, .cb-progress {
+    margin: 0;
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--mute);
+  }
+  .cb-note { margin-bottom: 0.7rem; }
+  .cb-controls { display: flex; gap: 0.5rem; margin: 0 0 1rem; }
+  .cb-controls button {
+    padding: 0.45rem 0.95rem;
+    border: 1px solid var(--ink);
+    background: var(--paper);
+    color: var(--ink);
+    font: 0.7rem/1 ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .cb-controls .cb-submit { background: var(--ink); color: var(--paper); }
+  .cb-bar { height: 3px; background: var(--rule); }
+  .cb-bar i { display: block; height: 100%; width: 0; background: var(--ink); transition: width 0.25s; }
+  .cb-progress { margin: 0.4rem 0 0.9rem; }
+  .cb.done .cb-progress { color: var(--ink); }
+
+  .cb-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.5rem;
+    margin-bottom: 0.4rem;
+  }
+  .cb-row b { flex: none; width: 4.6rem; font-weight: 400; font-size: 0.66rem;
+              letter-spacing: 0.1em; text-transform: uppercase; color: var(--mute); }
+  .cb-score { flex: none; width: 3.4rem; font-size: 0.7rem; color: var(--mute); }
+  .cb-word { font: 0.8rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+             letter-spacing: 0.06em; }
+
+  .cb-help { margin: 0.9rem 0 0; font-size: 0.78rem; line-height: 1.45; color: var(--mute); }
+  .cb-help button {
+    font: inherit; color: inherit; background: none; border: 0; padding: 0;
+    cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+  }
+
+  /* ---- notices and footer --------------------------------------------- */
+  .errors {
+    margin-top: 1.1rem;
+    padding: 0.7rem 0.9rem;
+    border: 1px solid var(--ink);
+    font-size: 0.85rem;
+  }
+  .errors ul { margin: 0.35rem 0 0; padding-left: 1.1rem; }
+  footer {
+    margin-top: 3rem;
+    padding-top: 0.8rem;
+    border-top: 3px double var(--ink);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem 1.5rem;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--mute);
+  }
+  footer a { text-decoration: underline; text-underline-offset: 2px; }
+
+  @media print {
+    body { max-width: none; background: #fff; color: #000; }
+    .errors, footer { display: none; }
+    /* On paper the puzzle is just the grid and a blank answer key. */
+    .sq-entry, .sq-note, .sq-bar, .sq-progress, .sq-help, .sq-count { display: none; }
+    .cb-entry, .cb-note, .cb-controls, .cb-bar, .cb-progress, .cb-help { display: none; }
+    .sq-cell.on { background: none; color: inherit; }
+  }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <h1>{{ paper.title }}</h1>
+  {% if paper.subtitle %}<p class="subtitle">{{ paper.subtitle }}</p>{% endif %}
+  <p class="dateline">
+    <span>{{ date_long }}</span>
+    <span>No. {{ stamp }}</span>
+    {% if prev %}<span><a href="{{ prev }}">&#8592; Previous edition</a></span>{% endif %}
+  </p>
+</header>
+
+{% if weather %}
+<p class="weather">
+  <b>{{ weather.label }}</b>
+  <span>{{ weather.summary }}</span>
+  <span><span class="k">High</span>{{ weather.high }}</span>
+  <span><span class="k">Low</span>{{ weather.low }}</span>
+  <span><span class="k">Precip</span>{{ weather.precip }}</span>
+  <span><span class="k">Sunrise</span>{{ weather.sunrise }}</span>
+  <span><span class="k">Sunset</span>{{ weather.sunset }}</span>
+</p>
+{% endif %}
+
+{% if errors %}
+<div class="errors">
+  <b>Trouble at the presses</b>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<main class="paper">
+{% for section in sections %}
+  <section>
+    <h2>{{ section.title }}</h2>
+    {% if section.puzzle and section.puzzle.game == "combinations" %}
+    {# Twelve chunks, the answers as runs of chunk numbers, and nothing else.
+       The script at the foot of the document brings it to life; without it
+       this still prints as a readable puzzle. #}
+    <div class="cb game" id="cb"
+         data-id="{{ section.puzzle.id }}"
+         data-words="{{ section.puzzle.packed }}">
+      <div class="cb-grid" style="--cb: {{ section.puzzle.columns }}">
+        {% for chunk in section.puzzle.chunks %}<button type="button" class="cb-chunk"><span class="cb-piece">{{ chunk }}</span><b class="cb-count">{{ section.puzzle.counts[loop.index0] }}</b></button>{% endfor %}
+      </div>
+      <p class="cb-entry"></p>
+      <p class="cb-note">&nbsp;</p>
+      <p class="cb-controls">
+        <button type="button" class="cb-submit">Submit</button>
+        <button type="button" class="cb-clear">Clear</button>
+      </p>
+      <div class="cb-bar"><i></i></div>
+      <p class="cb-progress">{{ section.puzzle.total }} words to build</p>
+      <div class="cb-tally">
+        {% for group in section.puzzle.tally %}
+        <div class="cb-row"><b>{{ group.pieces }} chunks</b><span class="cb-score">0 of {{ group.count }}</span></div>
+        {% endfor %}
+      </div>
+      <p class="cb-help">
+        Build a word out of two to four chunks, each used once, in any order.
+        The corner of a chunk counts the words still to find that use it, and a
+        chunk with nothing left in it greys out; the grid keeps itself sorted by
+        that count. A hint marks the chunks one unfound word is made of &mdash;
+        the order is still yours to work out.
+        <button type="button" class="cb-hint">Hint</button> &middot;
+        <button type="button" class="cb-reset">Start over</button> &middot;
+        <button type="button" class="cb-reveal">Reveal answers</button>
+      </p>
+      <noscript><p class="cb-help">The puzzle needs JavaScript to play; the chunks above are the whole of it.</p></noscript>
+    </div>
+    {% elif section.puzzle %}
+    {# The whole game: grid, answer key and state, all in the page. The script
+       at the foot of the document brings it to life; without it this still
+       prints as a readable puzzle. #}
+    <div class="sq game" id="sq"
+         data-id="{{ section.puzzle.id }}"
+         data-size="{{ section.puzzle.size }}"
+         data-min="{{ section.puzzle.min_length }}"
+         data-words="{{ section.puzzle.packed }}">
+      <div class="sq-grid" style="--sq: {{ section.puzzle.size }}">
+        {% for letter in section.puzzle.cells %}<div class="sq-cell"><span class="sq-letter">{{ letter }}</span><b class="sq-count"></b></div>{% endfor %}
+      </div>
+      <p class="sq-entry"><span class="sq-typed"></span></p>
+      <p class="sq-note">&nbsp;</p>
+      <div class="sq-bar"><i></i></div>
+      <p class="sq-progress">{{ section.puzzle.total }} words to find</p>
+      <div class="sq-list">
+        {% for group in section.puzzle.counts %}
+        <div class="sq-group"><b>{{ group.length }}</b>
+          {% for _ in range(group.count) %}<span class="sq-slot">{{ "·" * group.length }}</span>{% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+      <p class="sq-help">
+        Trace a word by stepping between touching tiles &mdash; sideways,
+        up, down or diagonally &mdash; using each tile once per word. Drag,
+        tap tile by tile, or just type. {{ section.puzzle.min_length }} letters
+        and up. Two kinds of help: a hint opens the first three letters of a
+        word you haven't found, as often as you like, and once you are two
+        fifths of the way through, each tile takes to showing how many unfound
+        words start on it.
+        <button type="button" class="sq-hint">Hint</button> &middot;
+        <button type="button" class="sq-reset">Start over</button> &middot;
+        <button type="button" class="sq-reveal">Reveal answers</button>
+      </p>
+      <noscript><p class="sq-help">The puzzle needs JavaScript to play; the grid above is the whole of it.</p></noscript>
+    </div>
+    {% else %}
+    {% for item in section.items %}
+    <article>
+      <h3><a href="{{ item.url }}">{{ item.title }}</a></h3>
+      {% if item.meta or item.comments_url %}
+      <p class="meta">
+        {{ item.meta }}{% if item.meta and item.comments_url %} &middot; {% endif %}
+        {% if item.comments_url %}<a href="{{ item.comments_url }}">discussion</a>{% endif %}
+      </p>
+      {% endif %}
+      {% if item.description %}<p>{{ item.description }}</p>{% endif %}
+    </article>
+    {% else %}
+    <p class="empty">{{ section.note }}</p>
+    {% endfor %}
+    {% endif %}
+  </section>
+{% endfor %}
+</main>
+
+<footer>
+  <span>Set by hand and by machine &middot; {{ generated }}</span>
+  <span>
+    {% if prev %}<a href="{{ prev }}">Previous edition</a> &middot; {% endif %}
+    <a href="index.html">Today</a>
+  </span>
+</footer>
+
+{% set games = sections | selectattr("puzzle") | map(attribute="puzzle")
+                        | map(attribute="game") | list %}
+{% if games %}
+<script>
+/* Saved progress, shared by the games below.
+
+   One localStorage entry per game holds every edition of it, keyed by puzzle
+   id. The id covers the puzzle itself, so a new paper is a new key and starts
+   a fresh game while a reload of the same one carries on. Editions in the
+   archive are still playable, so they are kept rather than evicted on sight —
+   but only for a month, so this cannot grow without bound. Every access is
+   wrapped: storage can be disabled, full, or hold something else's junk, and
+   none of that should cost anyone a puzzle. */
+function paperStore(name, id) {
+  "use strict";
+  var MONTH = 30 * 864e5;
+
+  function readAll() {
+    try {
+      var store = JSON.parse(localStorage.getItem(name));
+      return store && typeof store === "object" && !Array.isArray(store) ? store : {};
+    } catch (e) { return {}; }
+  }
+
+  return {
+    load: function () {
+      var saved = readAll()[id];
+      return saved && typeof saved === "object" ? saved : null;
+    },
+    save: function (record) {
+      var store = readAll(), now = Date.now();
+      record.at = now;
+      store[id] = record;
+      Object.keys(store).forEach(function (key) {
+        var at = store[key] && store[key].at;
+        if (key !== id && now - (at || 0) > MONTH) { delete store[key]; }
+      });
+      try { localStorage.setItem(name, JSON.stringify(store)); } catch (e) { /* full or blocked */ }
+    },
+  };
+}
+</script>
+{% endif %}
+
+{% if "squaredle" in games %}
+<script>
+/* The word game. Self-contained, and the only script in the paper: nothing
+   else on the page waits on it or breaks if it never runs.
+
+   The grid's letters are read back out of the DOM and the answers travel in a
+   data attribute, so this file and the markup above cannot drift apart. */
+(function () {
+  "use strict";
+  var root = document.getElementById("sq");
+  if (!root) { return; }
+
+  var size    = +root.dataset.size;
+  var minLen  = +root.dataset.min;
+  var id      = root.dataset.id;
+  var words   = atob(root.dataset.words).split("\n").filter(Boolean);
+  var answers = Object.create(null);   /* a bare map: "constructor" is a word */
+  var lengths = [];
+  words.forEach(function (word) {
+    answers[word] = true;
+    if (lengths.indexOf(word.length) < 0) { lengths.push(word.length); }
+  });
+  lengths.sort(function (a, b) { return a - b; });
+
+  var cells   = Array.prototype.slice.call(root.querySelectorAll(".sq-cell"));
+  var letters = cells.map(function (el) {
+    return el.querySelector(".sq-letter").textContent.trim().toLowerCase();
+  });
+  var grid    = root.querySelector(".sq-grid");
+  var typedEl = root.querySelector(".sq-typed");
+  var noteEl  = root.querySelector(".sq-note");
+  var listEl  = root.querySelector(".sq-list");
+  var barEl   = root.querySelector(".sq-bar i");
+  var progEl  = root.querySelector(".sq-progress");
+
+  var typed = "";   /* the word being entered */
+  var path  = [];   /* the cells it runs through, when it has a route */
+
+  var store = paperStore("squaredle", id);
+  var state = { found: [], revealed: false, hints: [] };
+
+  /* Tiles start showing their word counts once this much of the grid is done. */
+  var COUNTS_AT = 0.4;
+
+  function load() {
+    var saved = store.load();
+    if (!saved || !Array.isArray(saved.found)) { return; }
+    state.found = saved.found.filter(function (word) { return answers[word] === true; });
+    state.revealed = !!saved.revealed;
+    /* Editions saved before hints existed simply have none. */
+    state.hints = (Array.isArray(saved.hints) ? saved.hints : [])
+      .filter(function (word) { return answers[word] === true; });
+  }
+
+  function save() {
+    store.save({
+      found: state.found, hints: state.hints, revealed: state.revealed,
+    });
+  }
+
+  /* ---- the grid -------------------------------------------------------- */
+  function touching(a, b) {
+    var dr = Math.abs(((a / size) | 0) - ((b / size) | 0));
+    var dc = Math.abs((a % size) - (b % size));
+    return (dr || dc) && dr < 2 && dc < 2;
+  }
+
+  /* Some route through the grid spelling `word`, for the highlight. A word
+     typed at the keyboard arrives without one; every answer has at least one,
+     since tracing it is how it got into the list. An empty result means the
+     letters cannot be traced at all, which is worth showing as you type.
+     Pass `start` to insist the route begin on one particular tile. */
+  function route(word, start) {
+    var used = [], picked = [];
+    function step(from) {
+      if (picked.length === word.length) { return true; }
+      for (var i = 0; i < letters.length; i++) {
+        if (used[i] || letters[i] !== word.charAt(picked.length)) { continue; }
+        if (picked.length ? !touching(from, i)
+                          : (start !== undefined && i !== start)) { continue; }
+        used[i] = true;
+        picked.push(i);
+        if (step(i)) { return true; }
+        picked.pop();
+        used[i] = false;
+      }
+      return false;
+    }
+    return word && step(-1) ? picked : [];
+  }
+
+  /* Which tiles each answer can be started from. A word usually has just the
+     one route through the grid, but nothing promises that, so a tile counts a
+     word if any of its routes begins there. This never changes, so it is
+     worked out once and the corner counts only tally what is still missing. */
+  var startsFrom = words.map(function (word) {
+    var from = [];
+    letters.forEach(function (_, i) { if (route(word, i).length) { from.push(i); } });
+    return from;
+  });
+
+  /* ---- drawing --------------------------------------------------------- */
+  function note(message) { noteEl.textContent = message || "\u00a0"; }
+
+  function dots(n) { return new Array(n + 1).join("\u00b7"); }
+
+  function draw() {
+    var lit = {};
+    path.forEach(function (i) { lit[i] = true; });
+    cells.forEach(function (el, i) { el.classList.toggle("on", lit[i] === true); });
+
+    typedEl.textContent = typed.toUpperCase();
+    typedEl.className = "sq-typed" + (typed && !path.length ? " bad" : "");
+
+    var found = Object.create(null);
+    state.found.forEach(function (word) { found[word] = true; });
+    var opened = Object.create(null);
+    state.hints.forEach(function (word) { opened[word] = true; });
+    var got = state.found.length;
+
+    var counts = letters.map(function () { return 0; });
+    words.forEach(function (word, w) {
+      if (found[word]) { return; }
+      startsFrom[w].forEach(function (cell) { counts[cell] += 1; });
+    });
+    var showCounts = got >= words.length * COUNTS_AT;
+    cells.forEach(function (el, i) {
+      el.querySelector(".sq-count").textContent =
+        showCounts && counts[i] ? counts[i] : "";
+    });
+
+    barEl.style.width = (words.length ? (100 * got / words.length) : 0) + "%";
+    progEl.textContent = got + " of " + words.length + " words"
+      + (state.revealed ? ", revealed" : got === words.length ? " \u2014 complete" : "");
+    root.classList.toggle("done", got === words.length);
+
+    var out = document.createDocumentFragment();
+    lengths.forEach(function (n) {
+      var group = document.createElement("div");
+      group.className = "sq-group";
+      var label = document.createElement("b");
+      label.textContent = n;
+      group.appendChild(label);
+      words.forEach(function (word) {
+        if (word.length !== n) { return; }
+        var slot = document.createElement("span");
+        slot.className = "sq-slot"
+          + (found[word] ? " got" : opened[word] ? " hinted" : "");
+        slot.textContent = found[word] ? word.toUpperCase()
+          : opened[word] ? word.slice(0, 3).toUpperCase() + dots(n - 3)
+          : dots(n);
+        group.appendChild(slot);
+      });
+      out.appendChild(group);
+    });
+    listEl.textContent = "";
+    listEl.appendChild(out);
+  }
+
+  /* ---- entering a word -------------------------------------------------- */
+  function setPath(next) {
+    path = next;
+    typed = next.map(function (i) { return letters[i]; }).join("");
+    note("");
+    draw();
+  }
+
+  function setTyped(next) {
+    typed = next;
+    path = route(next);
+    note("");
+    draw();
+  }
+
+  function submit() {
+    var word = typed;
+    setTyped("");
+    if (word.length < 2) { return; }          /* a stray tap, not an attempt */
+    if (word.length < minLen) { return note(word + " is under " + minLen + " letters"); }
+    if (state.found.indexOf(word) >= 0) { return note(word + " \u2014 already found"); }
+    if (answers[word] !== true) { return note(word + " \u2014 not in the list"); }
+    state.found.push(word);
+    save();
+    draw();
+    note(state.found.length === words.length
+      ? "That is all of them \u2014 " + words.length + " words"
+      : word + " \u2713");
+  }
+
+  /* Drag across the tiles, or tap them one at a time; tapping the tile you
+     are standing on enters the word. Pointer events cover mouse, pen and
+     touch alike, but a touch drag keeps sending its moves to the tile it
+     started on, so the tile under the finger is looked up by coordinates. */
+  var down = false, moved = false;
+
+  /* The tile under a point, given whatever element the browser hands back —
+     a press or a drag can land on the letter or the count rather than the
+     tile itself. */
+  function cellIndex(el) {
+    return cells.indexOf(el && el.closest ? el.closest(".sq-cell") : el);
+  }
+
+  function extend(i) {
+    var last = path[path.length - 1];
+    var back = path.indexOf(i);
+    if (!path.length) { setPath([i]); }
+    else if (back >= 0) { setPath(path.slice(0, back + 1)); }  /* retrace */
+    else if (touching(last, i)) { setPath(path.concat(i)); }
+    else { setPath([i]); }                                     /* out of reach */
+  }
+
+  grid.addEventListener("pointerdown", function (e) {
+    var i = cellIndex(e.target);
+    if (i < 0) { return; }
+    e.preventDefault();
+    if (path.length && i === path[path.length - 1]) {
+      submit();
+      down = false;
+      return;
+    }
+    down = true;
+    moved = false;
+    extend(i);
+  });
+
+  document.addEventListener("pointermove", function (e) {
+    if (!down || !path.length) { return; }
+    var i = cellIndex(document.elementFromPoint(e.clientX, e.clientY));
+    if (i < 0 || i === path[path.length - 1]) { return; }
+    moved = true;
+    extend(i);
+  });
+
+  function release() {
+    if (down && moved) { submit(); }
+    down = false;
+    moved = false;
+  }
+  document.addEventListener("pointerup", release);
+  document.addEventListener("pointercancel", release);
+
+  /* Letters are taken wherever the focus happens to be, since nothing else on
+     the page wants them — except another game, which gets its own keys back.
+     Anything not consumed is left to the browser. */
+  document.addEventListener("keydown", function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) { return; }
+    var tag = e.target && e.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") { return; }
+    var host = e.target && e.target.closest ? e.target.closest(".game") : null;
+    if (host && host !== root) { return; }
+    if (/^[a-zA-Z]$/.test(e.key)) {
+      if (typed.length >= letters.length) { return; }
+      setTyped(typed + e.key.toLowerCase());
+    }
+    else if (e.key === "Backspace" && typed) { setTyped(typed.slice(0, -1)); }
+    else if (e.key === "Enter" && typed) { submit(); }
+    else if (e.key === "Escape" && typed) { setTyped(""); }
+    else { return; }
+    e.preventDefault();
+  });
+
+  /* Opens the first three letters of one word still missing. There is no
+     ration: press it until the whole key is showing if that is the day you
+     are having. */
+  root.querySelector(".sq-hint").addEventListener("click", function () {
+    var shut = words.filter(function (word) {
+      return state.found.indexOf(word) < 0 && state.hints.indexOf(word) < 0;
+    });
+    if (!shut.length) {
+      return note(state.found.length === words.length
+        ? "Nothing left to hint at"
+        : "Every word still missing is already open");
+    }
+    var word = shut[Math.floor(Math.random() * shut.length)];
+    state.hints.push(word);
+    save();
+    draw();
+    note(word.slice(0, 3) + "\u2026 " + word.length + " letters");
+  });
+
+  root.querySelector(".sq-reveal").addEventListener("click", function () {
+    if (!window.confirm("Print every answer? That ends today's puzzle.")) { return; }
+    state.found = words.slice();
+    state.revealed = true;
+    save();
+    setTyped("");
+    note("All " + words.length + " words revealed");
+  });
+
+  root.querySelector(".sq-reset").addEventListener("click", function () {
+    if (state.found.length && !window.confirm("Throw away this puzzle's progress?")) { return; }
+    state.found = [];
+    state.hints = [];
+    state.revealed = false;
+    save();
+    setTyped("");
+    note("Back to an empty grid");
+  });
+
+  load();
+  setTyped("");
+})();
+</script>
+{% endif %}
+
+
+{% if "combinations" in games %}
+<script>
+/* The chunk game. Like the grid above it: self-contained, bails if its
+   section isn't in today's paper, and nothing else on the page depends on it.
+
+   The chunks are read back out of the DOM and the answers arrive as runs of
+   chunk numbers, so the words themselves are never written down anywhere —
+   the page rebuilds each one by joining its chunks. */
+(function () {
+  "use strict";
+  var root = document.getElementById("cb");
+  if (!root) { return; }
+
+  var id     = root.dataset.id;
+  var tiles  = Array.prototype.slice.call(root.querySelectorAll(".cb-chunk"));
+  var chunks = tiles.map(function (el) {
+    return el.querySelector(".cb-piece").textContent.trim();
+  });
+  var answers = atob(root.dataset.words).split("\n").filter(Boolean)
+    .map(function (line) {
+      return line.split(",").map(Number);
+    });
+  var words = answers.map(function (seq) {
+    return seq.map(function (i) { return chunks[i]; }).join("");
+  });
+  /* A bare map: "constructor" and "tostring" are dictionary words too. */
+  var rank = Object.create(null);
+  words.forEach(function (word, i) { rank[word] = i; });
+  var sizes = [];
+  answers.forEach(function (seq) {
+    if (sizes.indexOf(seq.length) < 0) { sizes.push(seq.length); }
+  });
+  sizes.sort(function (a, b) { return a - b; });
+
+  var entryEl = root.querySelector(".cb-entry");
+  var noteEl  = root.querySelector(".cb-note");
+  var barEl   = root.querySelector(".cb-bar i");
+  var progEl  = root.querySelector(".cb-progress");
+  var tallyEl = root.querySelector(".cb-tally");
+  var submit  = root.querySelector(".cb-submit");
+
+  var store = paperStore("combinations", id);
+  var state = { found: [], hint: "", revealed: false };
+  var picked = [];   /* chunk numbers, in the order they were pressed */
+
+  function load() {
+    var saved = store.load();
+    if (!saved || !Array.isArray(saved.found)) { return; }
+    state.found = saved.found.filter(function (word) { return rank[word] !== undefined; });
+    state.hint = rank[saved.hint] !== undefined ? saved.hint : "";
+    state.revealed = !!saved.revealed;
+  }
+
+  function save() {
+    store.save({ found: state.found, hint: state.hint, revealed: state.revealed });
+  }
+
+  function note(message) { noteEl.textContent = message || "\u00a0"; }
+
+  function has(list, word) { return list.indexOf(word) >= 0; }
+
+  /* ---- drawing ---------------------------------------------------------- */
+  function draw() {
+    var found = Object.create(null);
+    state.found.forEach(function (word) { found[word] = true; });
+
+    /* How many words each chunk still has left in it. A chunk nothing needs
+       any more is spent, and goes quiet rather than staying live bait. */
+    var left = chunks.map(function () { return 0; });
+    answers.forEach(function (seq, i) {
+      if (found[words[i]]) { return; }
+      seq.forEach(function (chunk) { left[chunk] += 1; });
+    });
+
+    var marked = {};
+    if (state.hint && !found[state.hint]) {
+      answers[rank[state.hint]].forEach(function (chunk) { marked[chunk] = true; });
+    }
+
+    tiles.forEach(function (el, i) {
+      var on = picked.indexOf(i) >= 0;
+      el.querySelector(".cb-count").textContent = left[i];
+      el.classList.toggle("on", on);
+      el.classList.toggle("hinted", marked[i] === true && !on);
+      el.disabled = left[i] === 0 && !on;
+    });
+
+    /* Sorted by what each chunk has left, busiest first — but never while a
+       word is half-built, because tiles moving under the hand that is picking
+       them is worse than a stale order. */
+    if (!picked.length) {
+      var order = chunks.map(function (_, i) { return i; });
+      order.sort(function (a, b) { return left[b] - left[a] || a - b; });
+      order.forEach(function (chunk, seat) { tiles[chunk].style.order = seat; });
+    }
+
+    entryEl.textContent = "";
+    picked.forEach(function (i) {
+      var part = document.createElement("span");
+      part.className = "cb-part";
+      part.textContent = chunks[i];
+      entryEl.appendChild(part);
+    });
+
+    var got = state.found.length;
+    barEl.style.width = (words.length ? (100 * got / words.length) : 0) + "%";
+    progEl.textContent = got + " of " + words.length + " words"
+      + (state.revealed ? ", revealed" : got === words.length ? " \u2014 complete" : "");
+    root.classList.toggle("done", got === words.length);
+
+    var out = document.createDocumentFragment();
+    sizes.forEach(function (n) {
+      var mine = words.filter(function (word, i) { return answers[i].length === n; });
+      var row = document.createElement("div");
+      row.className = "cb-row";
+      var label = document.createElement("b");
+      label.textContent = n + " chunks";
+      var score = document.createElement("span");
+      score.className = "cb-score";
+      score.textContent = mine.filter(function (word) { return found[word]; }).length
+        + " of " + mine.length;
+      row.appendChild(label);
+      row.appendChild(score);
+      mine.forEach(function (word) {
+        if (!found[word]) { return; }
+        var span = document.createElement("span");
+        span.className = "cb-word";
+        span.textContent = word;
+        row.appendChild(span);
+      });
+      out.appendChild(row);
+    });
+    tallyEl.textContent = "";
+    tallyEl.appendChild(out);
+  }
+
+  /* ---- building a word --------------------------------------------------- */
+  function clearPick() { picked = []; note(""); draw(); }
+
+  /* A word too short to be one is left on the board rather than swept away:
+     the next chunk you press is probably the one you meant to add. Everything
+     else clears, and the board re-sorts once, at the end. */
+  function enter() {
+    if (picked.length < 2) { return note("a word takes at least two chunks"); }
+    var word = picked.map(function (i) { return chunks[i]; }).join("");
+    picked = [];
+    if (has(state.found, word)) {
+      note(word + " \u2014 already found");
+    } else if (rank[word] === undefined) {
+      note(word + " \u2014 not in the list");
+    } else {
+      state.found.push(word);
+      if (state.hint === word) { state.hint = ""; }
+      save();
+      note(state.found.length === words.length
+        ? "That is all of them \u2014 " + words.length + " words"
+        : word + " \u2713");
+    }
+    draw();
+  }
+
+  root.querySelector(".cb-grid").addEventListener("click", function (e) {
+    var el = e.target.closest ? e.target.closest(".cb-chunk") : null;
+    var i = tiles.indexOf(el);
+    if (i < 0 || el.disabled) { return; }
+    var at = picked.indexOf(i);
+    if (at >= 0) { picked.splice(at, 1); } else { picked.push(i); }
+    note("");
+    draw();
+    /* Put the keyboard on Submit, so a word built with the mouse can be
+       entered with Return without any key handling of our own. */
+    submit.focus();
+  });
+
+  submit.addEventListener("click", enter);
+  root.querySelector(".cb-clear").addEventListener("click", clearPick);
+
+  /* Scoped to this game: the grid above listens on the document, and these
+     two keys would otherwise land in both. */
+  root.addEventListener("keydown", function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey || !picked.length) { return; }
+    if (e.key === "Escape") { clearPick(); }
+    else if (e.key === "Backspace") { picked.pop(); note(""); draw(); }
+    else { return; }
+    e.preventDefault();
+  });
+
+  /* Marks the chunks of one word still missing, never its order. Pressing it
+     again moves the mark to a different word; there is no ration. */
+  root.querySelector(".cb-hint").addEventListener("click", function () {
+    var shut = words.filter(function (word) { return !has(state.found, word); });
+    if (!shut.length) { return note("nothing left to hint at"); }
+    var pool = shut.filter(function (word) { return word !== state.hint; });
+    if (!pool.length) { pool = shut; }
+    state.hint = pool[Math.floor(Math.random() * pool.length)];
+    save();
+    draw();
+    note("one word is made of the " + answers[rank[state.hint]].length + " marked chunks");
+  });
+
+  root.querySelector(".cb-reveal").addEventListener("click", function () {
+    if (!window.confirm("Print every answer? That ends today's puzzle.")) { return; }
+    state.found = words.slice();
+    state.hint = "";
+    state.revealed = true;
+    save();
+    clearPick();
+    note("All " + words.length + " words revealed");
+  });
+
+  root.querySelector(".cb-reset").addEventListener("click", function () {
+    if (state.found.length && !window.confirm("Throw away this puzzle's progress?")) { return; }
+    state.found = [];
+    state.hint = "";
+    state.revealed = false;
+    save();
+    clearPick();
+    note("Back to an empty board");
+  });
+
+  load();
+  clearPick();
+})();
+</script>
+{% endif %}
+
+</body>
+</html>

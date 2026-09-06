@@ -1,7 +1,10 @@
 [project]
 name = "daily"
 version = "0.1.0"
-description = "Add your description here"
+description = "A personal daily newspaper: fetch, filter, print, publish."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "requests>=2.32",
+    "jinja2>=3.1",
+]

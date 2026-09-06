@@ -8,3 +8,10 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Generated editions
+out/
+
+keys.py
+logs/
+data/
