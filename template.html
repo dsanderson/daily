@@ -157,6 +157,9 @@
     cursor: pointer;
   }
   .sq-cell.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  /* A tile no unfound word passes through. It stays live, since a stray
+     letter costs nothing, but it stops asking to be looked at. */
+  .sq-cell.spent:not(.on) { color: var(--mute); opacity: 0.4; }
   /* How many unfound words start on this tile; blank once it is exhausted. */
   .sq-count {
     position: absolute;
@@ -324,7 +327,7 @@
     /* On paper the puzzle is just the grid and a blank answer key. */
     .sq-entry, .sq-note, .sq-bar, .sq-progress, .sq-help, .sq-count { display: none; }
     .cb-entry, .cb-note, .cb-controls, .cb-bar, .cb-progress, .cb-help { display: none; }
-    .sq-cell.on { background: none; color: inherit; }
+    .sq-cell.on, .sq-cell.spent { background: none; color: inherit; opacity: 1; }
   }
 </style>
 </head>
@@ -428,7 +431,7 @@
         and up. Two kinds of help: a hint opens the first three letters of a
         word you haven't found, as often as you like, and once you are two
         fifths of the way through, each tile takes to showing how many unfound
-        words start on it.
+        words start on it. A tile that no unfound word needs greys out.
         <button type="button" class="sq-hint">Hint</button> &middot;
         <button type="button" class="sq-reset">Start over</button> &middot;
         <button type="button" class="sq-reveal">Reveal answers</button>
@@ -608,6 +611,29 @@ function paperStore(name, id) {
     return from;
   });
 
+  /* Every tile each answer can pass through, over all its routes, so a tile
+     only greys out once no unfound word could use it. Also fixed, so also
+     worked out once. */
+  var passesThrough = words.map(function (word) {
+    var on = {}, used = [], picked = [];
+    (function step(from) {
+      if (picked.length === word.length) {
+        picked.forEach(function (i) { on[i] = true; });
+        return;
+      }
+      for (var i = 0; i < letters.length; i++) {
+        if (used[i] || letters[i] !== word.charAt(picked.length)) { continue; }
+        if (picked.length && !touching(from, i)) { continue; }
+        used[i] = true;
+        picked.push(i);
+        step(i);
+        picked.pop();
+        used[i] = false;
+      }
+    })(-1);
+    return Object.keys(on).map(Number);
+  });
+
   /* ---- drawing --------------------------------------------------------- */
   function note(message) { noteEl.textContent = message || "\u00a0"; }
 
@@ -628,14 +654,17 @@ function paperStore(name, id) {
     var got = state.found.length;
 
     var counts = letters.map(function () { return 0; });
+    var needed = letters.map(function () { return false; });
     words.forEach(function (word, w) {
       if (found[word]) { return; }
       startsFrom[w].forEach(function (cell) { counts[cell] += 1; });
+      passesThrough[w].forEach(function (cell) { needed[cell] = true; });
     });
     var showCounts = got >= words.length * COUNTS_AT;
     cells.forEach(function (el, i) {
       el.querySelector(".sq-count").textContent =
         showCounts && counts[i] ? counts[i] : "";
+      el.classList.toggle("spent", !needed[i]);
     });
 
     barEl.style.width = (words.length ? (100 * got / words.length) : 0) + "%";
