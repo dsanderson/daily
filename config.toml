@@ -16,7 +16,10 @@ datadir = "data"   # per-day record of every model verdict, for resuming
 # sections that use it. When a section's share runs out it prints what it has
 # and says so; the rest keep their own share. 0 disables the budget.
 # Cron starts the run at 06:00 and the paper wants to be readable at breakfast.
-deadline_minutes = 40
+# Four sections share it, so arXiv (first, and the biggest at 6-12 minutes)
+# gets 52/4 = 13; the GitHub and university sections take about a minute
+# between them once only_new has cleared their first-day backlog.
+deadline_minutes = 52
 # rsync destination for the whole outdir, e.g. "dsa@host:/var/www/daily/"
 # or a local path like "/srv/www/daily/".  Leave empty to skip publishing.
 rsync_dest = "root@dsa.tech:/data/personal-website/daily/"
@@ -26,6 +29,18 @@ label = "Dorchester, MA"
 latitude = 42.3016
 longitude = -71.0676
 timezone = "America/New_York"
+
+# A second list cut from the same feeds: every candidate the model tags under
+# `prompt`, printed in the paper or not, posted to a Signal group once a day.
+# The tag rides along on the filtering call, so it costs ~5 tokens an item and
+# no extra time. The account and group id live in keys.py (SIGNAL_ACCOUNT,
+# SIGNAL_GROUP_ID), since this file is committed. Delete the table to turn the
+# whole thing off; the tag is then not even asked.
+[digest]
+title = "Design–make software"
+prompt = "prompts/design-make.md"
+signal_cli = "~/.local/bin/signal-cli"
+send_timeout = 120     # seconds; a hung send must not hold the run open
 
 [openrouter]
 api_key_env = "OPENROUTER_API_KEY"
@@ -68,6 +83,83 @@ min_points = 10
 candidates = 100
 max_items = 25
 empty_note = "Nothing above the fold yesterday."
+
+# New repositories under the cad and cam topics. The search window overlaps
+# day to day, so only_new is what stops a repository coming round twice: it
+# drops anything the model already answered for on an earlier day. The digest
+# only takes what this brief also printed, because the brief is where warez
+# listings (a common malware channel under these topics) get thrown out.
+[[sections]]
+id = "github"
+title = "New on GitHub: CAD & CAM"
+kind = "github"
+topics = ["cad", "cam"]
+days = 7
+prompt = "prompts/github-cad.md"
+only_new = true
+digest_only_printed = true
+max_items = 8
+empty_note = "No new CAD or CAM repositories worth a look."
+
+# Engineering news from university departments, mechanical where a feed
+# exists, else the engineering school. These feeds repeat the same ten stories
+# for weeks, so only_new drops what was judged on an earlier day, and
+# max_age_hours keeps the first run (and Purdue's feed, which is its whole
+# 1,200-item archive) to the last fortnight. A dead feed costs one line in the
+# presses box, not the section. Searched 2026-12-06; Stanford, Michigan,
+# Columbia, JHU and Wisconsin sit behind Cloudflare, and Caltech, Illinois,
+# Northwestern, Harvard SEAS, TUM, RWTH and NUS had no engineering feed.
+[[sections]]
+id = "unis"
+title = "From the Labs"
+kind = "rss"
+prompt = "prompts/engineering-news.md"
+only_new = true
+# Department feeds are half seminars and thesis defences, which the brief
+# skips but the tagger can't tell apart from the research they describe.
+digest_only_printed = true
+max_age_hours = 336
+max_items = 12
+user_agent = "Mozilla/5.0 (X11; Linux x86_64) daily-paper/1.0"   # Imperial 403s ours
+empty_note = "No new engineering research from the universities."
+feeds = [
+  { name = "MIT MechE", url = "https://news.mit.edu/rss/topic/mechanical-engineering" },
+  { name = "MIT Engineering", url = "https://news.mit.edu/rss/school/engineering" },
+  { name = "MIT Manufacturing", url = "https://news.mit.edu/rss/topic/manufacturing" },
+  { name = "MIT Additive Mfg", url = "https://news.mit.edu/rss/topic/additive-manufacturing" },
+  { name = "Berkeley ME", url = "https://me.berkeley.edu/feed/" },
+  { name = "CMU Engineering", url = "https://engineering.cmu.edu/feed/rss.xml" },
+  { name = "Georgia Tech ME", url = "https://www.me.gatech.edu/rss.xml" },
+  { name = "Purdue ME", url = "https://engineering.purdue.edu/ME/News/rss" },
+  { name = "Penn MEAM", url = "https://www.me.upenn.edu/feed/" },
+  { name = "Penn Engineering", url = "https://blog.seas.upenn.edu/feed/" },
+  { name = "Princeton Engineering", url = "https://engineering.princeton.edu/feed?post_type=news" },
+  { name = "UT Austin ME", url = "https://me.utexas.edu/feed/?post_type=story" },
+  { name = "UT Austin Cockrell", url = "https://cockrell.utexas.edu/feed/?post_type=story" },
+  { name = "Cornell Engineering", url = "https://news.cornell.edu/taxonomy/term/26/feed" },
+  { name = "UCLA Samueli", url = "https://samueli.ucla.edu/feed/" },
+  { name = "UCLA MAE", url = "https://www.mae.ucla.edu/feed/" },
+  { name = "UW Engineering", url = "https://www.washington.edu/news/category/engineering/feed/" },
+  { name = "USC Viterbi", url = "https://viterbischool.usc.edu/feed/" },
+  { name = "NC State MAE", url = "https://www.mae.ncsu.edu/feed/" },
+  { name = "NC State Engineering", url = "https://www.engr.ncsu.edu/feed/?post_type=news" },
+  { name = "ASU Fulton", url = "https://fullcircle.asu.edu/feed/" },
+  { name = "ETH D-MAVT", url = "https://mavt.ethz.ch/news-and-events/d-mavt-news/_jcr_content.feed" },
+  { name = "EPFL STI", url = "https://actu.epfl.ch/feeds/rss/sti/en/" },
+  { name = "Cambridge Eng", url = "https://www.eng.cam.ac.uk/feeds/news.xml" },
+  { name = "Oxford Eng", url = "https://www.eng.ox.ac.uk/feed-news" },
+  { name = "Imperial MechEng", url = "https://www.imperial.ac.uk/news/articles/feeds/engineering/mechanical-engineering-owning-group/articles.xml" },
+  { name = "Imperial Engineering", url = "https://www.imperial.ac.uk/news/articles/feeds/engineering/engineering/articles.xml" },
+  { name = "TU Delft ME", url = "https://www.tudelft.nl/en/me/current/latest-news?tx_lookupfeed_feed%5Baction%5D=rss&tx_lookupfeed_feed%5Bcontroller%5D=Feed&tx_lookupfeed_feed%5Blimit%5D=15&tx_lookupfeed_feed%5BlookupUid%5D=176913&type=1657271090&cHash=72bcabe5e8370017d378b0372a3098eb" },
+  { name = "Manchester Eng", url = "https://www.manchester.ac.uk/about/news/tagfeed/en/tags/engineering" },
+  { name = "Tokyo Engineering", url = "https://www.t.u-tokyo.ac.jp/en/press/rss.xml" },
+  { name = "Toronto Engineering", url = "https://news.engineering.utoronto.ca/feed/" },
+  { name = "Toronto MIE", url = "https://www.mie.utoronto.ca/feed/" },
+  { name = "Waterloo MME", url = "https://uwaterloo.ca/mechanical-mechatronics-engineering/news/news.xml" },
+  { name = "Waterloo Engineering", url = "https://uwaterloo.ca/engineering/news/news.xml" },
+  { name = "McGill MechEng", url = "https://www.mcgill.ca/mecheng/rss.xml" },
+  { name = "UBC MechE", url = "https://mech.ubc.ca/feed/" },
+]
 
 # A game, not a feed: no fetch, no model, no share of the deadline. The grid
 # is seeded from the edition's date, so rebuilding today's paper reprints

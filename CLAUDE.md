@@ -43,16 +43,24 @@ feed is a config edit. Adding a *kind* of feed is one function plus a
 `FETCHERS` entry.
 
 **Flow:** `main()` loads config → `build()` loops `[[sections]]` → per section
-`FETCHERS[kind](sec)` → `select()` (if the section has a `prompt`) → Jinja2
+`FETCHERS[kind](sec, problems)` → `select()` (if the section has a `prompt`) → Jinja2
 render → write `<date>.html` and an identical `index.html` → rsync. A section
 whose `kind` is in `PUZZLES` takes a shorter path: it builds a game and skips
 fetching, filtering and the deadline entirely.
 
-Five boundaries worth knowing:
+Six boundaries worth knowing:
 
-- **Fetchers** (`fetch_rss`, `fetch_hackernews`) take a section's raw config
-  dict and return `list[Item]`. They own their own HTTP and their own quirks;
-  everything downstream sees only `Item`. Register new ones in `FETCHERS`.
+- **Fetchers** (`fetch_rss`, `fetch_hackernews`, `fetch_github`) take a
+  section's raw config dict and a `problems` list, and return `list[Item]`.
+  They own their own HTTP and their own quirks; everything downstream sees
+  only `Item`. Raising fails the section; appending to `problems` reports a
+  partial failure (one dead feed of thirty) to the presses box and carries
+  on. `fetch_rss` takes `url` or a `feeds = [{name, url}]` list, fetched in
+  parallel. Register new ones in `FETCHERS`.
+- **`only_new`** on a section drops every item the model answered for on an
+  earlier day, read from the earlier verdict files (`judged_before`). For
+  feeds that repeat themselves (university news, GitHub's rolling search
+  window). Today's own file never counts, so reruns are unaffected.
 - **`select()`** is the only place that talks to the model, and it never lets
   a model influence a URL — links always come from the feed. It works in
   batches of `batch_size`; at `batch_size = 1` the returned `id` is ignored
@@ -78,6 +86,34 @@ Five boundaries worth knowing:
   plus one block per game, each emitted only when that game is actually in the
   paper. Nothing else on the page depends on them, and the paper reads and
   prints fine with JavaScript off.
+
+## The digest
+
+`[digest]` adds a second question to every filtering call: list the ids that
+match `prompts/design-make.md`. It rides on the existing call (no extra
+requests, no extra deadline time) and is answered for *every* item, so a story
+the brief rejects can still be tagged. The answer is stored as `tagged` in the
+verdict record: absent, not false, on records from before the digest existed
+or with the table removed. `select()` returns the tagged items alongside the
+printed ones, `build()` merges them, and `main()` posts them to a Signal group
+after publishing, via a `signal-cli` linked to the owner's account as a
+secondary device. The account number and group id live in `keys.py`, because
+this repo has a GitHub remote.
+
+Because it posts to other people, it is guarded harder than the page:
+`--no-publish`, `--no-llm` and `--no-signal` all suppress it, a
+`data/digest-<date>.sent` marker stops reruns from re-posting, and an empty
+digest posts nothing. A failed send is logged and counted, but like a failed
+rsync it happens after the page is rendered, so it can't appear in the
+presses box. `post_signal` runs `receive` before each send, because a linked
+device that never drains its queue eventually stops getting delivery.
+
+GitHub's `cad`/`cam` topics are full of piracy listings for commercial CAD
+software, with bought stars, which are a malware channel. The digest links
+to real people, so three layers guard it: `WAREZ_RE` and `WAREZ_TOPICS` drop
+the obvious ones in the fetcher, the GitHub brief rejects the rest, and
+`digest_only_printed` means a GitHub repo reaches the digest only if it made
+the paper too, so tagging alone can't post one. Keep all three.
 
 ## Invariants to preserve
 

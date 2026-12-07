@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -131,9 +132,49 @@ def _text(node, *names) -> str:
     return (el.text or "") if el is not None else ""
 
 
-def fetch_rss(sec: dict) -> list[Item]:
-    """Any RSS or Atom feed. Optional max_age_hours drops stale entries."""
-    resp = requests.get(sec["url"], timeout=TIMEOUT, headers=HEADERS)
+def fetch_rss(sec: dict, problems: list[str]) -> list[Item]:
+    """Any RSS or Atom feed, or a list of them. Optional max_age_hours drops
+    stale entries.
+
+    With `feeds = [{ name, url }, ...]` in place of `url`, every feed is fetched
+    in parallel and merged, each item's meta naming its feed. A dead feed is
+    one line in `problems`, not a dead section; only all of them failing is.
+    """
+    if "url" in sec:
+        return _fetch_feed(sec, sec["url"], "")
+
+    feeds = sec["feeds"]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(
+            lambda f: _try(lambda: _fetch_feed(sec, f["url"], f["name"])), feeds
+        ))
+    items, dead = [], []
+    for feed, (got, err) in zip(feeds, results):
+        if err:
+            dead.append(f"{feed['name']} ({err})")
+            log.warning("  feed %s failed: %s", feed["name"], err)
+        else:
+            items += got
+    if dead and len(dead) == len(feeds):
+        raise RuntimeError(f"all {len(feeds)} feeds failed")
+    if dead:
+        problems.append(f"{len(dead)} of {len(feeds)} feeds failed: " + "; ".join(dead))
+    seen: set[str] = set()  # the same story syndicated to two feeds
+    return [it for it in items if not (it.url in seen or seen.add(it.url))]
+
+
+def _try(fn):
+    try:
+        return fn(), None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"[:160]
+
+
+def _fetch_feed(sec: dict, url: str, name: str) -> list[Item]:
+    # Some sites refuse anything that doesn't start like a browser (Imperial
+    # 403s ours); a section can say so with user_agent.
+    headers = {**HEADERS, "User-Agent": sec.get("user_agent", HEADERS["User-Agent"])}
+    resp = requests.get(url, timeout=TIMEOUT, headers=headers)
     resp.raise_for_status()
     root = ET.fromstring(resp.content)
 
@@ -150,19 +191,20 @@ def fetch_rss(sec: dict) -> list[Item]:
             continue
         link = _child(node, "link")
         url = "" if link is None else (link.text or link.get("href") or "").strip()
+        author = clean(_text(node, "creator", "author"), 140)
         items.append(
             Item(
                 title=clean(_text(node, "title")),
                 url=url,
                 description=clean(_text(node, "description", "summary", "content")),
-                meta=clean(_text(node, "creator", "author"), 140),
+                meta=" · ".join(x for x in (name, author) if x),
                 date=when,
             )
         )
     return items
 
 
-def fetch_hackernews(sec: dict) -> list[Item]:
+def fetch_hackernews(sec: dict, problems: list[str]) -> list[Item]:
     """Yesterday's stories from the HN search API, best-scoring first."""
     start, end = yesterday_bounds()
     resp = requests.get(
@@ -201,9 +243,82 @@ def fetch_hackernews(sec: dict) -> list[Item]:
     return items
 
 
+def fetch_github(sec: dict, problems: list[str]) -> list[Item]:
+    """Repositories carrying any of `topics`, created in the last `days`.
+
+    One search per topic (GitHub ANDs topics within a query), merged and sorted
+    by stars. Pair with `only_new`: the window overlaps day to day, so the
+    record is what keeps a repository from being printed twice. Unauthenticated
+    search allows 10 queries a minute, plenty here; a GITHUB_TOKEN in keys.py
+    is used if present.
+    """
+    since = (dt.date.today() - dt.timedelta(days=sec.get("days", 7))).isoformat()
+    headers = {**HEADERS, "Accept": "application/vnd.github+json"}
+    if token := getattr(keys, "GITHUB_TOKEN", ""):
+        headers["Authorization"] = f"Bearer {token}"
+
+    repos: dict[str, dict] = {}
+    for topic in sec["topics"]:
+        resp = requests.get(
+            "https://api.github.com/search/repositories",
+            params={
+                "q": f"topic:{topic} created:>={since} stars:>={sec.get('min_stars', 0)}",
+                "sort": "stars", "order": "desc",
+                "per_page": sec.get("candidates", 100),
+            },
+            timeout=TIMEOUT, headers=headers,
+        )
+        resp.raise_for_status()
+        for repo in resp.json()["items"]:
+            repos.setdefault(repo["html_url"], repo)
+
+    items = []
+    for repo in sorted(repos.values(), key=lambda r: r["stargazers_count"], reverse=True):
+        about = repo.get("description") or ""
+        if (WAREZ_RE.search(f"{repo['full_name']} {about}")
+                or len(WAREZ_TOPICS & set(repo.get("topics") or [])) >= 3):
+            log.info("  dropping %s: looks like warez", repo["full_name"])
+            continue
+        topics = ", ".join(repo.get("topics") or [])
+        items.append(
+            Item(
+                title=repo["full_name"],
+                url=repo["html_url"],
+                description=clean(f"{about}\nTopics: {topics}" if topics else about),
+                meta=" · ".join(
+                    x for x in (
+                        f"★{repo['stargazers_count']}", repo.get("language") or "",
+                        f"created {repo['created_at'][:10]}",
+                    ) if x
+                ),
+                date=parse_date(repo.get("created_at", "")),
+            )
+        )
+    return items
+
+
+# GitHub search is full of repositories that dress pirated commercial software
+# as a project, often with bot-bought stars: in practice a malware channel, and
+# the digest posts links to real people. The model is told to reject these too;
+# this is the check that doesn't depend on a model.
+WAREZ_RE = re.compile(
+    r"\b(free[- ]download|full[- ]version|pre-?activated|activat(?:ed|or|ion)|"
+    r"crack(?:ed)?|keygen|license[- ]key|serial[- ]key|patch(?:ed)? version|"
+    r"portable[- ]version|for windows (?:10|11)|download (?:now|here))\b",
+    re.I,
+)
+# ...and they tag themselves like an app store listing, which real projects
+# don't. Three of these on one repository is a listing, not a project.
+WAREZ_TOPICS = {
+    "windows", "windows-10", "windows-11", "desktop-app", "productivity",
+    "software", "software-engineering", "utilities", "free", "download",
+}
+
+
 FETCHERS = {
     "rss": fetch_rss,
     "hackernews": fetch_hackernews,
+    "github": fetch_github,
 }
 
 # Section kinds that print a game rather than a feed. A builder takes the
@@ -236,6 +351,18 @@ Rules:
 {brief}
 """
 
+# Appended when the paper has a [digest]. Tagging is a second, independent
+# question about every candidate, so a story the brief rejects can still be
+# tagged: the digest is its own list, not a subset of the paper.
+TAG_SYSTEM = """
+--- TAGGING ---
+Separately from selection, list in `tagged` the id of every candidate that
+matches the definition below, whether or not you selected it. An empty list is
+the usual answer.
+
+{tag_brief}
+"""
+
 SCHEMA = {
     "name": "selection",
     "strict": True,
@@ -263,14 +390,32 @@ SCHEMA = {
 }
 
 
+def schema(tagging: bool) -> dict:
+    """SCHEMA, plus a `tagged` list of ids when the paper has a digest."""
+    if not tagging:
+        return SCHEMA
+    inner = SCHEMA["schema"]
+    return {
+        **SCHEMA,
+        "schema": {
+            **inner,
+            "properties": {
+                **inner["properties"],
+                "tagged": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": ["picks", "tagged"],
+        },
+    }
+
+
 class CallTimeout(RuntimeError):
     """A model call passed its wall-clock budget and was hung up on."""
 
 
 def ask_openrouter(
     api_key: str, model: str, brief: str, candidates: str, timeout: int,
-    params: dict | None = None,
-) -> list[dict]:
+    params: dict | None = None, tag_brief: str | None = None,
+) -> tuple[list[dict], list[int] | None]:
     """One model call, hard-limited to `timeout` seconds of wall clock.
 
     requests' read timeout is per socket read, not per call: it restarts every
@@ -279,14 +424,20 @@ def ask_openrouter(
     observed here as 20-to-190-minute gaps in the log, each ending in a
     truncated body rather than a timeout. So read the body ourselves and stop
     at the deadline no matter how busy the socket looks.
+
+    Returns the picks, and the ids tagged for the digest when `tag_brief` is
+    given (None when it is not, meaning "not asked" rather than "none").
     """
+    system = SYSTEM.format(brief=brief)
+    if tag_brief:
+        system += TAG_SYSTEM.format(tag_brief=tag_brief)
     body = {
         "model": model,
         "messages": [
-            {"role": "system", "content": SYSTEM.format(brief=brief)},
+            {"role": "system", "content": system},
             {"role": "user", "content": candidates},
         ],
-        "response_format": {"type": "json_schema", "json_schema": SCHEMA},
+        "response_format": {"type": "json_schema", "json_schema": schema(bool(tag_brief))},
     }
     # Anything else OpenRouter accepts, straight from config: reasoning,
     # temperature, provider routing. Set in [openrouter.params], or per
@@ -315,7 +466,9 @@ def ask_openrouter(
     body = json.loads(raw)
     if "choices" not in body:  # OpenRouter reports upstream failures in-band
         raise RuntimeError(body.get("error", body))
-    return json.loads(body["choices"][0]["message"]["content"])["picks"]
+    answer = json.loads(body["choices"][0]["message"]["content"])
+    tagged = answer.get("tagged", []) if tag_brief else None
+    return answer["picks"], tagged
 
 
 class Verdicts:
@@ -364,11 +517,13 @@ class Verdicts:
 
 def select(
     items: list[Item], sec: dict, cfg: dict, api_key: str, verdicts: Verdicts,
-    deadline: float | None = None,
-) -> tuple[list[Item], int, int]:
+    deadline: float | None = None, tag_brief: str | None = None,
+) -> tuple[list[Item], list[Item], int, int]:
     """Ask the model about each item, then assemble the best of the answers.
 
-    Returns the items to print, a count skipped because the call failed, and a
+    Returns the items to print, the items tagged for the digest (every one the
+    record tags, printed or not; empty without a `tag_brief`), a count skipped
+    because the call failed, and a
     count left unasked because `deadline` (a time.monotonic() value) arrived
     first. One bad call costs one item, never the section; a slow section
     costs the tail of its own feed, never the paper's publication time.
@@ -403,7 +558,9 @@ def select(
             for i, it in enumerate(block)
         )
         try:
-            picks = ask_openrouter(api_key, model, brief, prompt, timeout, params)
+            picks, tagged = ask_openrouter(
+                api_key, model, brief, prompt, timeout, params, tag_brief
+            )
         except Exception as e:
             failed += len(block)
             log.warning("  skipped %d: %s", len(block), e)
@@ -424,6 +581,13 @@ def select(
                 continue
             picked[items[idx].url] = pick
 
+        # Tags map back the same way picks do.
+        tagged_urls: set[str] = set()
+        for tid in tagged or []:
+            idx = start if len(block) == 1 else tid
+            if start <= idx < start + len(block):
+                tagged_urls.add(items[idx].url)
+
         for it in block:
             pick = picked.get(it.url)
             verdicts.record(
@@ -434,6 +598,9 @@ def select(
                     "title": (pick.get("title") or "").strip() if pick else "",
                     "description": (pick.get("description") or "").strip() if pick else "",
                     "score": int(pick.get("score", 3)) if pick else 0,
+                    # Absent, not false, when the question wasn't asked, so a
+                    # record from before the digest existed reads as unknown.
+                    **({"tagged": it.url in tagged_urls} if tagged is not None else {}),
                 }
             )
 
@@ -455,7 +622,23 @@ def select(
             )
         )
     chosen.sort(key=lambda row: row[:2])
-    return [item for _, _, item in chosen[: sec.get("max_items", 10)]], failed, unasked
+    printed = [item for _, _, item in chosen[: sec.get("max_items", 10)]]
+
+    # The digest takes every tagged item, in feed order, printed or not. A
+    # rejected item keeps its feed title; there is no model description of it.
+    # A section whose brief is what vets an item as safe to link to (GitHub,
+    # where the junk is malware) sets digest_only_printed and gives the digest
+    # only what made it into the paper: passed by the brief, and inside
+    # max_items, so the section's best rather than everything it tolerated.
+    if sec.get("digest_only_printed", False):
+        in_paper = {it.url for it in printed}
+        items = [it for it in items if it.url in in_paper]
+    digest = [
+        replace(it, title=rec.get("title") or it.title)
+        for it in items
+        if (rec := verdicts.done.get(it.url, {})).get("tagged")
+    ]
+    return printed, digest, failed, unasked
 
 
 # --------------------------------------------------------------------------- #
@@ -530,14 +713,72 @@ def publish(outdir: Path, dest: str) -> None:
     subprocess.run(["rsync", "-az", f"{outdir}/", dest], check=True)
 
 
+def digest_message(title: str, date_long: str, items: list[Item]) -> str:
+    lines = [f"{title} — {date_long}", ""]
+    for n, it in enumerate(items, 1):
+        lines += [f"{n}. {it.title}", it.url, ""]
+    return "\n".join(lines).rstrip()
+
+
+def post_signal(dg: dict, message: str) -> None:
+    """Send one message to the digest's group as the linked signal-cli device.
+
+    Receives first: a linked device that never drains its queue falls behind
+    on keys and group state, and Signal eventually stops delivering to it.
+    """
+    cli = str(Path(dg.get("signal_cli", "signal-cli")).expanduser())
+    account, group = keys.SIGNAL_ACCOUNT, keys.SIGNAL_GROUP_ID
+    timeout = dg.get("send_timeout", 120)
+    subprocess.run(
+        [cli, "-a", account, "receive", "-t", "5"],
+        check=True, capture_output=True, timeout=timeout,
+    )
+    subprocess.run(
+        [cli, "-a", account, "send", "-g", group, "-m", message],
+        check=True, capture_output=True, timeout=timeout,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
+def judged_before(datadir: Path, sec_id: str, stamp: str) -> set[str]:
+    """Every URL the model answered for on an earlier edition of a section.
+
+    This is what `only_new` drops, for feeds that show the same items day after
+    day. It is read from the verdict record rather than kept separately, so
+    today's own file never counts against today (reruns still print what they
+    printed) and a failed or never-reached item was never answered and comes
+    back tomorrow.
+    """
+    seen: set[str] = set()
+    for path in datadir.glob(f"{sec_id}-*.jsonl"):
+        day = path.stem[len(sec_id) + 1:]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or day >= stamp:
+            continue  # today's own record, or another section's ("x-y-<date>")
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("ok"):
+                seen.add(rec["url"])
+    return seen
+
+
 def build(
     cfg: dict, use_llm: bool, datadir: Path, stamp: str, fresh: bool
-) -> tuple[list[Section], list[str]]:
+) -> tuple[list[Section], list[Item], list[str]]:
     errors: list[str] = []
     sections: list[Section] = []
+    digest: list[Item] = []
+
+    tag_brief = None
+    if "digest" in cfg:
+        try:
+            tag_brief = (HERE / cfg["digest"]["prompt"]).read_text(encoding="utf-8").strip()
+        except Exception as e:
+            errors.append(f"digest: no tag definition, not tagging: {e}")
 
     api_key = keys.OPENROUTER_API_KEY #os.environ.get(cfg["openrouter"].get("api_key_env", "OPENROUTER_API_KEY"), "")
     if use_llm and not api_key:
@@ -572,8 +813,14 @@ def build(
             continue
 
         try:
-            items = FETCHERS[sec["kind"]](sec)
+            problems: list[str] = []
+            items = FETCHERS[sec["kind"]](sec, problems)
+            errors += [f"{sec['id']}: {p}" for p in problems]
             log.info("  fetched %d candidates", len(items))
+            if sec.get("only_new"):
+                old = judged_before(datadir, sec["id"], stamp)
+                items = [it for it in items if it.url not in old]
+                log.info("  %d not judged on an earlier day", len(items))
         except Exception as e:
             errors.append(f"{sec['id']}: fetch failed: {e}")
             log.warning("  fetch failed: %s", e)
@@ -588,9 +835,11 @@ def build(
                 share = now + max(end - now, 0) / llm_left
             llm_left -= 1
             try:
-                items, failed, unasked = select(
-                    items, sec, cfg, api_key, verdicts, deadline=share
+                items, tagged, failed, unasked = select(
+                    items, sec, cfg, api_key, verdicts, deadline=share,
+                    tag_brief=tag_brief,
                 )
+                digest += [it for it in tagged if it.url not in {d.url for d in digest}]
             except Exception as e:
                 errors.append(f"{sec['id']}: filter failed, printing unfiltered: {e}")
                 log.warning("  filter failed: %s", e)
@@ -614,7 +863,7 @@ def build(
         section.items = items
         sections.append(section)
 
-    return sections, errors
+    return sections, digest, errors
 
 
 def main() -> int:
@@ -628,6 +877,9 @@ def main() -> int:
         action="store_true",
         help="discard today's saved verdicts and re-ask about every item",
     )
+    ap.add_argument(
+        "--no-signal", action="store_true", help="don't post the digest to Signal"
+    )
     args = ap.parse_args()
 
     cfg = tomllib.loads((HERE / args.config).read_text(encoding="utf-8"))
@@ -638,7 +890,7 @@ def main() -> int:
     setup_logging(HERE / paper.get("logdir", "logs"), stamp)
     log.info("--- run start ---")
 
-    sections, errors = build(
+    sections, digest, errors = build(
         cfg,
         use_llm=not args.no_llm,
         datadir=HERE / paper.get("datadir", "data"),
@@ -653,6 +905,7 @@ def main() -> int:
         errors.append(f"weather: {e}")
         log.warning("weather: %s", e)
 
+    date_long = today.strftime("%A, %B %-d, %Y")
     outdir = HERE / paper.get("outdir", "out")
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -664,7 +917,7 @@ def main() -> int:
         sections=sections,
         errors=errors,
         stamp=stamp,
-        date_long=today.strftime("%A, %B %-d, %Y"),
+        date_long=date_long,
         prev=previous_edition(outdir, stamp),
         generated=dt.datetime.now().astimezone().strftime("%H:%M %Z"),
     )
@@ -683,6 +936,32 @@ def main() -> int:
             log.warning("publish failed: %s", e)
     elif not dest:
         log.info("no rsync_dest configured; nothing published")
+
+    # The digest goes to a group of people, so it goes once a day at most and
+    # only from a real run: a marker in datadir stops reruns re-posting, and
+    # --no-publish or --no-llm (which tags nothing) keeps it at home.
+    dg = cfg.get("digest")
+    datadir = HERE / paper.get("datadir", "data")
+    sent = datadir / f"digest-{stamp}.sent"
+    if dg and digest:
+        message = digest_message(dg.get("title", "Digest"), date_long, digest)
+        log.info("digest: %d item(s)\n%s", len(digest), message)
+        if args.no_publish or args.no_llm or args.no_signal:
+            log.info("digest: not posting (--no-publish/--no-llm/--no-signal)")
+        elif sent.exists():
+            log.info("digest: already posted today (%s); not reposting", sent.name)
+        else:
+            try:
+                post_signal(dg, message)
+                sent.write_text(message, encoding="utf-8")
+                log.info("digest: posted to Signal")
+            except Exception as e:
+                detail = getattr(e, "stderr", b"") or b""
+                detail = detail.decode(errors="replace").strip()[-300:] if isinstance(detail, bytes) else detail
+                errors.append(f"digest: Signal post failed: {e} {detail}".strip())
+                log.warning("digest: Signal post failed: %s %s", e, detail)
+    elif dg:
+        log.info("digest: nothing tagged today; not posting")
 
     for e in errors:
         log.warning("! %s", e)
