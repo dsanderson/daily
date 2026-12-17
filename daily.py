@@ -176,7 +176,9 @@ def _fetch_feed(sec: dict, url: str, name: str) -> list[Item]:
     headers = {**HEADERS, "User-Agent": sec.get("user_agent", HEADERS["User-Agent"])}
     resp = requests.get(url, timeout=TIMEOUT, headers=headers)
     resp.raise_for_status()
-    root = ET.fromstring(resp.content)
+    # Some feeds (Penn's, since 2026-12) emit blank lines before the XML
+    # declaration, which the parser rejects outright.
+    root = ET.fromstring(resp.content.lstrip())
 
     cutoff = None
     if sec.get("max_age_hours"):
@@ -356,9 +358,15 @@ Rules:
 # tagged: the digest is its own list, not a subset of the paper.
 TAG_SYSTEM = """
 --- TAGGING ---
-Separately from selection, list in `tagged` the id of every candidate that
-matches the definition below, whether or not you selected it. An empty list is
-the usual answer.
+Separately from selection, list in `tagged` every candidate that matches the
+definition below, whether or not you selected it: its `id`; in `makes`, the
+thing whose design or manufacture it automates, in a few words; and in `kind`,
+which of the listed kinds that thing is. Only a physical part, product or
+structure matches: code, kernels, circuits, netlists, schedules, plans,
+datasets, models and robot motions are not physical parts, however physical
+their subject. If what you named is not a physical part, leave the candidate
+out of `tagged` entirely; never list it to explain why it does not match. An
+empty list is the usual answer.
 
 {tag_brief}
 """
@@ -390,8 +398,18 @@ SCHEMA = {
 }
 
 
+TAG_KINDS = [
+    "physical part, product or structure",
+    "software or code",
+    "electronic circuit, chip or netlist",
+    "schedule, plan or policy",
+    "data, model or benchmark",
+    "robot motion or behaviour",
+]
+
+
 def schema(tagging: bool) -> dict:
-    """SCHEMA, plus a `tagged` list of ids when the paper has a digest."""
+    """SCHEMA, plus a `tagged` list of {id, makes} when the paper has a digest."""
     if not tagging:
         return SCHEMA
     inner = SCHEMA["schema"]
@@ -401,7 +419,26 @@ def schema(tagging: bool) -> dict:
             **inner,
             "properties": {
                 **inner["properties"],
-                "tagged": {"type": "array", "items": {"type": "integer"}},
+                # Naming the physical object is the check: general AI work has
+                # none to name, and a model that must write one down tags far
+                # less of it than one asked for a bare id.
+                "tagged": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "integer"},
+                            "makes": {"type": "string"},
+                            # Classifying what it just named is an easier
+                            # call than the tag itself, and catches the model
+                            # naming "GPU kernels" or "charging schedules" as
+                            # the thing made. Only the first kind is accepted.
+                            "kind": {"type": "string", "enum": TAG_KINDS},
+                        },
+                        "required": ["id", "makes", "kind"],
+                        "additionalProperties": False,
+                    },
+                },
             },
             "required": ["picks", "tagged"],
         },
@@ -412,11 +449,12 @@ class CallTimeout(RuntimeError):
     """A model call passed its wall-clock budget and was hung up on."""
 
 
-def ask_openrouter(
-    api_key: str, model: str, brief: str, candidates: str, timeout: int,
-    params: dict | None = None, tag_brief: str | None = None,
-) -> tuple[list[dict], list[int] | None]:
-    """One model call, hard-limited to `timeout` seconds of wall clock.
+def chat_json(
+    api_key: str, model: str, system: str, user: str, json_schema: dict,
+    timeout: int, params: dict | None = None,
+):
+    """One model call answering in `json_schema`, hard-limited to `timeout`
+    seconds of wall clock. Returns the parsed answer.
 
     requests' read timeout is per socket read, not per call: it restarts every
     time any byte arrives. OpenRouter pads a slow completion with keepalive
@@ -424,20 +462,14 @@ def ask_openrouter(
     observed here as 20-to-190-minute gaps in the log, each ending in a
     truncated body rather than a timeout. So read the body ourselves and stop
     at the deadline no matter how busy the socket looks.
-
-    Returns the picks, and the ids tagged for the digest when `tag_brief` is
-    given (None when it is not, meaning "not asked" rather than "none").
     """
-    system = SYSTEM.format(brief=brief)
-    if tag_brief:
-        system += TAG_SYSTEM.format(tag_brief=tag_brief)
     body = {
         "model": model,
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": candidates},
+            {"role": "user", "content": user},
         ],
-        "response_format": {"type": "json_schema", "json_schema": schema(bool(tag_brief))},
+        "response_format": {"type": "json_schema", "json_schema": json_schema},
     }
     # Anything else OpenRouter accepts, straight from config: reasoning,
     # temperature, provider routing. Set in [openrouter.params], or per
@@ -467,6 +499,27 @@ def ask_openrouter(
     if "choices" not in body:  # OpenRouter reports upstream failures in-band
         raise RuntimeError(body.get("error", body))
     answer = json.loads(body["choices"][0]["message"]["content"])
+    if not isinstance(answer, dict):  # a provider ignoring the schema
+        raise RuntimeError(f"answer is a {type(answer).__name__}, not an object")
+    return answer
+
+
+def ask_openrouter(
+    api_key: str, model: str, brief: str, candidates: str, timeout: int,
+    params: dict | None = None, tag_brief: str | None = None,
+) -> tuple[list[dict], list[dict] | None]:
+    """Ask about one batch of candidates under a section's brief.
+
+    Returns the picks, and the {id, makes, kind} tags for the digest when
+    `tag_brief` is given (None when it is not, meaning "not asked" rather than
+    "none").
+    """
+    system = SYSTEM.format(brief=brief)
+    if tag_brief:
+        system += TAG_SYSTEM.format(tag_brief=tag_brief)
+    answer = chat_json(
+        api_key, model, system, candidates, schema(bool(tag_brief)), timeout, params
+    )
     tagged = answer.get("tagged", []) if tag_brief else None
     return answer["picks"], tagged
 
@@ -513,6 +566,25 @@ class Verdicts:
             os.fsync(f.fileno())
         if rec.get("ok"):
             self.done[rec["url"]] = rec
+
+
+WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def grounded(title: str, it: Item) -> bool:
+    """Is the model's title about this item, or about some other one?
+
+    A rewritten title reuses the source's words: across 255 printed items on
+    2026-12-07 every honest one shared at least half of its words (of four
+    letters or more) with the item's title, description, meta and URL. The one
+    that shared 0.12 was the model describing a different paper altogether,
+    under this one's link — and tagging it for the digest on that basis.
+    """
+    words = {w for w in WORD_RE.findall(title.lower()) if len(w) >= 4}
+    if not words:
+        return True
+    source = f"{it.title} {it.description} {it.meta} {it.url}".lower()
+    return len(words & set(WORD_RE.findall(source))) / len(words) >= 1 / 3
 
 
 def select(
@@ -581,15 +653,26 @@ def select(
                 continue
             picked[items[idx].url] = pick
 
-        # Tags map back the same way picks do.
-        tagged_urls: set[str] = set()
-        for tid in tagged or []:
-            idx = start if len(block) == 1 else tid
-            if start <= idx < start + len(block):
-                tagged_urls.add(items[idx].url)
+        # Tags are held to more than picks: the id must be exact even at
+        # batch_size 1 (a wrong id there is the model emitting noise, seen in
+        # testing), and the tag must name the physical thing it is about.
+        tagged_urls: dict[str, str] = {}
+        for tag in tagged or []:
+            tid, makes = tag.get("id"), (tag.get("makes") or "").strip()
+            if (isinstance(tid, int) and start <= tid < start + len(block) and makes
+                    and tag.get("kind") == TAG_KINDS[0]):
+                tagged_urls[items[tid].url] = makes
 
         for it in block:
             pick = picked.get(it.url)
+            if pick and not grounded(pick.get("title") or "", it):
+                # Keep the verdict, drop everything the confusion wrote: the
+                # feed's own title and description print instead, and a tag
+                # earned by a different item's content is no tag.
+                log.warning("  ungrounded title %r for %s; using the feed's",
+                            pick.get("title"), it.url)
+                pick = {**pick, "title": "", "description": ""}
+                tagged_urls.pop(it.url, None)
             verdicts.record(
                 {
                     "url": it.url,
@@ -601,6 +684,7 @@ def select(
                     # Absent, not false, when the question wasn't asked, so a
                     # record from before the digest existed reads as unknown.
                     **({"tagged": it.url in tagged_urls} if tagged is not None else {}),
+                    **({"makes": tagged_urls[it.url]} if it.url in tagged_urls else {}),
                 }
             )
 
@@ -711,6 +795,80 @@ def previous_edition(outdir: Path, stamp: str) -> str | None:
 
 def publish(outdir: Path, dest: str) -> None:
     subprocess.run(["rsync", "-az", f"{outdir}/", dest], check=True)
+
+
+RANK_SCHEMA = {
+    "name": "ranking",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "scores": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "why": {"type": "string"},
+                        "score": {"type": "integer"},
+                    },
+                    "required": ["id", "why", "score"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["scores"],
+        "additionalProperties": False,
+    },
+}
+
+
+def rank_digest(
+    items: list[Item], dg: dict, cfg: dict, api_key: str
+) -> list[Item]:
+    """The digest's best `top` items, best first, by one model call.
+
+    The tag decides what is *in scope*; this decides what is worth a group's
+    attention today, which wants every candidate side by side. The model
+    scores each item 1-10 with a reason rather than ordering the list: asked
+    for an ordering it kept off-topic papers and cut the best repository of
+    the day, and always returned exactly `top`. Items below `min_score` are
+    dropped, so a thin day posts less.
+
+    Ids are only ever used to index `items`: unknown and repeated ones are
+    dropped, so the model can reorder and cut the list but never put anything
+    in it. An item it forgot to score is kept at the bottom, not lost. Raises
+    on failure; the caller falls back.
+    """
+    top = dg.get("top", 10)
+    floor = dg.get("min_score", 6)
+    if len(items) <= 1:
+        return items[:top]
+    orc = cfg["openrouter"]
+    brief = (HERE / dg["rank_prompt"]).read_text(encoding="utf-8").strip()
+    listing = "\n\n".join(
+        f"[{i}] {it.title}"
+        + (f"\n{it.meta}" if it.meta else "")
+        + f"\n{it.url}"
+        + (f"\n{clean(it.description, 400)}" if it.description else "")
+        for i, it in enumerate(items)
+    )
+    answer = chat_json(
+        api_key, dg.get("model", orc["model"]),
+        brief.replace("{top}", str(top)), listing, RANK_SCHEMA,
+        orc.get("timeout", 45), {**orc.get("params", {}), **dg.get("params", {})},
+    )
+    scores: dict[int, int] = {}
+    for row in answer["scores"]:
+        i = row.get("id")
+        if isinstance(i, int) and 0 <= i < len(items) and i not in scores:
+            scores[i] = int(row.get("score", 0))
+            log.info("  rank %2d  %s  (%s)", scores[i], items[i].title[:60],
+                     (row.get("why") or "")[:100])
+    if not scores:
+        raise RuntimeError("ranking scored none of the items")
+    order = sorted(range(len(items)), key=lambda i: (-scores.get(i, floor), i))
+    return [items[i] for i in order if scores.get(i, floor) >= floor][:top]
 
 
 def digest_message(title: str, date_long: str, items: list[Item]) -> str:
@@ -944,6 +1102,20 @@ def main() -> int:
     datadir = HERE / paper.get("datadir", "data")
     sent = datadir / f"digest-{stamp}.sent"
     if dg and digest:
+        # Cut the day's tagged items to the few most worth the group's time.
+        # Ranking is a nicety: if it fails, the post goes out in feed order.
+        top = dg.get("top", 10)
+        if not args.no_llm and len(digest) > 1 and dg.get("rank_prompt"):
+            try:
+                ranked = rank_digest(digest, dg, cfg, keys.OPENROUTER_API_KEY)
+                log.info("digest: ranked %d item(s), posting the top %d",
+                         len(digest), len(ranked))
+                digest = ranked
+            except Exception as e:
+                log.warning("digest: ranking failed, posting in feed order: %s", e)
+                digest = digest[:top]
+        else:
+            digest = digest[:top]
         message = digest_message(dg.get("title", "Digest"), date_long, digest)
         log.info("digest: %d item(s)\n%s", len(digest), message)
         if args.no_publish or args.no_llm or args.no_signal:

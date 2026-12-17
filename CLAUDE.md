@@ -100,6 +100,37 @@ after publishing, via a `signal-cli` linked to the owner's account as a
 secondary device. The account number and group id live in `keys.py`, because
 this repo has a GitHub remote.
 
+A bare "list the matching ids" tag drifted badly on arXiv (18 of 339 tagged
+on 2026-12-07, mostly general AI, chip and networking papers), so a tag is
+now three fields and all three are checked: `id` must be exact even at
+`batch_size = 1`, `makes` must name the thing designed or made, and `kind`
+must be the first of `TAG_KINDS` ("physical part, product or structure").
+Classifying the thing it just named catches the model offering "GPU kernels"
+or "charging schedules" as the physical object. With that, the same day
+tagged 2 of 339, both right. `makes` is kept in the verdict record, which is
+the first place to look when a tag seems wrong.
+
+`grounded()` checks that a pick's model-written title shares at least a third
+of its words with the item's own feed text. The one failure seen was the
+model describing a different paper under this one's link (and tagging it on
+that basis); an ungrounded pick prints the feed's title and description and
+loses its tag. Honest rewrites, GitHub's included, all scored 0.5 or more.
+
+`temperature = 0` and `provider.ignore = ["Alibaba"]` in `[openrouter.params]`
+both came out of that testing: the first stopped borderline tags flipping run
+to run, and the second is a provider that ignores the JSON schema and returns
+a bare list, despite `require_parameters`.
+
+Before posting, `rank_digest()` makes one more call that sees the whole
+day's tagged items side by side (`prompts/digest-rank.md`) and scores each
+1–10 with a reason; the best `top` scoring at least `min_score` are posted.
+Scores rather than an ordering, because asked to order the list the model
+kept off-topic papers, cut the day's best repository, and always returned
+exactly `top`. The scores and reasons go to the log. Ids only index the
+digest, so ranking can cut and reorder but never add. If the call fails, the
+first `top` in feed order are posted. `chat_json()` is the one HTTP path for
+both this and `ask_openrouter()`, so both get the wall-clock timeout.
+
 Because it posts to other people, it is guarded harder than the page:
 `--no-publish`, `--no-llm` and `--no-signal` all suppress it, a
 `data/digest-<date>.sent` marker stops reruns from re-posting, and an empty

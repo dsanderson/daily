@@ -39,6 +39,12 @@ timezone = "America/New_York"
 [digest]
 title = "Design–make software"
 prompt = "prompts/design-make.md"
+# Then one more call sees the whole day's tagged items side by side and ranks
+# them; only the best `top` are posted. If it fails, the first `top` in feed
+# order go instead.
+rank_prompt = "prompts/digest-rank.md"
+top = 10
+min_score = 6          # of 10; a thin day posts fewer than `top`
 signal_cli = "~/.local/bin/signal-cli"
 send_timeout = 120     # seconds; a hung send must not hold the run open
 
@@ -55,13 +61,20 @@ desc_chars = 900                       # per-candidate description budget
 # Measured on deepseek-v4-flash-0731: ~500 reasoning tokens per item and 3.3x
 # the wall time, for identical keep/skip decisions on 8 of 8 test stories.
 reasoning = { enabled = false }
+# Tagging at default temperature flipped borderline items run to run; at 0 the
+# 73-item tagging test went from 2-5 false positives to 0-1 (2026-12-07).
+temperature = 0
 # A verdict on one item is a few hundred tokens. Without a cap a model that
 # falls into a repetition loop generates for as long as the provider lets it —
 # one observed run spent 52 minutes producing 192KB of unparseable JSON.
 max_tokens = 1200
 # 19 providers serve this model at very different speeds, and the slow tail is
 # what the deadlines above keep hitting. Prefer the fast ones.
-provider = { sort = "throughput" }
+# require_parameters: only providers that honour every parameter, the JSON
+# schema above all. Without it some (Alibaba, seen 2026-12-07) ignore the
+# schema and answer with a bare list, which fails the item. Alibaba claims
+# support and ignores it anyway, so it is named and excluded.
+provider = { sort = "throughput", require_parameters = true, ignore = ["Alibaba"] }
 
 # ---------------------------------------------------------------------------
 
